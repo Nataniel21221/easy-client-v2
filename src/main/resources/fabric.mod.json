@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "easyclient",
+  "version": "1.0",
+  "name": "Easy Client",
+  "environment": "client",
+  "entrypoints": { "client": ["pl.bursztyn.EasyClient"] },
+  "depends": { "minecraft": "1.21.4", "fabricloader": ">=0.16.0", "fabric-api": "*" }
+}
