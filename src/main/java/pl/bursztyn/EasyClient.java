@@ -23,6 +23,9 @@ import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.minecraft.client.gui.PlayerSkinDrawer;
 import net.minecraft.util.ActionResult;
 import java.util.*;
+import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.widget.ButtonWidget;
+import net.minecraft.client.gui.widget.SliderWidget;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 import org.lwjgl.glfw.GLFW;
@@ -33,6 +36,11 @@ public class EasyClient implements ClientModInitializer {
     final boolean[] on = new boolean[NAMES.length];
     final KeyBinding[] binds = new KeyBinding[NAMES.length];
     int trapDelay;
+    double range = 3.0;          // zasięg aury w blokach
+    boolean trapMobs = true;     // AutoTrap także na moby (do testów w singlu)
+    int tab, color;
+    static final int[] COLORS = {0xFFB000, 0x40D0FF, 0xFF4080, 0x60FF60};
+    KeyBinding menuKey;
     record Effect(Vec3d pos, long start, boolean star) {}
     final List<Effect> effects = new ArrayList<>();
     final Map<LivingEntity, Long> hit = new HashMap<>(); // ostatnio uderzone cele
@@ -43,6 +51,8 @@ public class EasyClient implements ClientModInitializer {
         for (int i = 0; i < NAMES.length; i++)
             binds[i] = KeyBindingHelper.registerKeyBinding(
                 new KeyBinding(NAMES[i], InputUtil.Type.KEYSYM, KEYS[i], "Easy Client"));
+        menuKey = KeyBindingHelper.registerKeyBinding(
+            new KeyBinding("Menu", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, "Easy Client"));
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
         ClientTickEvents.END_CLIENT_TICK.register(this::watch);
         AttackEntityCallback.EVENT.register((player, world, hand, entity, result) -> {
@@ -59,6 +69,8 @@ public class EasyClient implements ClientModInitializer {
                 if (mc.player != null)
                     mc.player.sendMessage(Text.literal(NAMES[i] + (on[i] ? " ON" : " OFF")), true);
             }
+        while (menuKey.wasPressed())
+            if (mc.currentScreen == null) mc.setScreen(new Menu());
         if (mc.player == null || mc.world == null || mc.interactionManager == null
                 || mc.currentScreen != null || mc.player.isSpectator()) return;
         if (on[0]) aura(mc);
@@ -110,7 +122,7 @@ public class EasyClient implements ClientModInitializer {
     void aura(MinecraftClient mc) {
         if (mc.player.getAttackCooldownProgress(0.5f) < 1f) return;
         LivingEntity best = null;
-        double bestDist = 3.0 * 3.0;
+        double bestDist = range * range;
         for (var e : mc.world.getEntities()) {
             if (e == mc.player || !(e instanceof LivingEntity l) || !l.isAlive()) continue;
             if (!(e instanceof PlayerEntity) && !(e instanceof Monster)) continue;
@@ -124,17 +136,23 @@ public class EasyClient implements ClientModInitializer {
 
     void trap(MinecraftClient mc) {
         if (trapDelay > 0) { trapDelay--; return; }
-        PlayerEntity target = null;
-        for (var p : mc.world.getPlayers())
-            if (p != mc.player && p.isAlive() && !p.isSpectator() && mc.player.distanceTo(p) <= 4f
-                    && (target == null || mc.player.distanceTo(p) < mc.player.distanceTo(target)))
-                target = p;
+        LivingEntity target = null;
+        for (var e : mc.world.getEntities()) {
+            if (e == mc.player || !(e instanceof LivingEntity l) || !l.isAlive() || l.isSpectator()) continue;
+            if (!(l instanceof PlayerEntity) && !(trapMobs && l instanceof Monster)) continue;
+            if (mc.player.distanceTo(l) <= 5f
+                    && (target == null || mc.player.distanceTo(l) < mc.player.distanceTo(target)))
+                target = l;
+        }
         if (target == null) return;
 
         int slot = -1;
         for (int i = 0; i < 9; i++)
             if (mc.player.getInventory().getStack(i).isOf(Items.OBSIDIAN)) { slot = i; break; }
-        if (slot == -1) return;
+        if (slot == -1) {
+            mc.player.sendMessage(Text.literal("AutoTrap: brak obsydianu na hotbarze"), true);
+            return;
+        }
 
         BlockPos f = target.getBlockPos();
         BlockPos[] spots = {
@@ -182,7 +200,7 @@ public class EasyClient implements ClientModInitializer {
             Vec3d base = p.getLerpedPos(delta);
             Vector3f feet = project(mc, base, w, h);
             Vector3f head = project(mc, base.add(0, p.getHeight() + 0.3, 0), w, h);
-            if (on[2]) line(ctx, w / 2f, h / 2f, feet.x, feet.y, 0xFFFFB000);
+            if (on[2]) tracer(ctx, feet, w, h);
             if (feet.z <= 0 || head.z <= 0) continue;
             if (on[4]) {
                 int bh = (int) (feet.y - head.y), bw = bh / 2;
@@ -213,6 +231,73 @@ public class EasyClient implements ClientModInitializer {
             y = h / 2f - v.y / len * w;
         }
         return new Vector3f(x, y, depth);
+    }
+
+    void tracer(DrawContext ctx, Vector3f t, int w, int h) {
+        if (t.z > 0 && t.x >= 0 && t.x <= w && t.y >= 0 && t.y <= h) {
+            // cienka, półprzezroczysta linia od dołu ekranu
+            var m = ctx.getMatrices();
+            m.push();
+            m.translate(w / 2f, h - 1, 0);
+            m.multiply(RotationAxis.POSITIVE_Z.rotation((float) Math.atan2(t.y - h + 1, t.x - w / 2f)));
+            m.scale(1, 0.5f, 1);
+            ctx.fill(0, 0, (int) Math.hypot(t.x - w / 2f, t.y - h + 1), 1, 0x80000000 | COLORS[color]);
+            m.pop();
+        } else { // cel poza ekranem: tylko mała kropka przy celowniku
+            double a = Math.atan2(t.y - h / 2f, t.x - w / 2f);
+            int x = (int) (w / 2f + Math.cos(a) * 40), y = (int) (h / 2f + Math.sin(a) * 40);
+            ctx.fill(x - 1, y - 1, x + 2, y + 2, 0xFF000000 | COLORS[color]);
+        }
+    }
+
+    class Menu extends Screen {
+        Menu() { super(Text.literal("Easy Client")); }
+
+        @Override
+        protected void init() {
+            String[] tabs = {"Combat", "Visuals", "Ustawienia"};
+            for (int i = 0; i < 3; i++) {
+                int n = i;
+                button(width / 2 - 153 + i * 102, 40, 100, (tab == i ? "> " : "") + tabs[i], () -> tab = n);
+            }
+            int x = width / 2 - 75;
+            if (tab == 0) {
+                toggle(x, 70, 0);
+                addDrawableChild(new SliderWidget(x, 94, 150, 20, Text.empty(), (range - 2) / 2.5) {
+                    { updateMessage(); }
+                    @Override protected void updateMessage() {
+                        setMessage(Text.literal(String.format("Zasięg aury: %.1f", range)));
+                    }
+                    @Override protected void applyValue() { range = Math.round((2 + value * 2.5) * 10) / 10.0; }
+                });
+                toggle(x, 118, 1);
+                button(x, 142, 150, "Trap na moby: " + (trapMobs ? "TAK" : "NIE"), () -> trapMobs = !trapMobs);
+            } else if (tab == 1) {
+                for (int i = 2; i < NAMES.length; i++) toggle(x, 70 + (i - 2) * 24, i);
+            } else {
+                String[] c = {"pomarańczowy", "niebieski", "różowy", "zielony"};
+                button(x, 70, 150, "Tracery: " + c[color], () -> color = (color + 1) % COLORS.length);
+                button(x, 94, 150, "Wyłącz wszystko", () -> Arrays.fill(on, false));
+            }
+        }
+
+        void toggle(int x, int y, int i) {
+            button(x, y, 150, NAMES[i] + ": " + (on[i] ? "ON" : "OFF"), () -> on[i] = !on[i]);
+        }
+
+        void button(int x, int y, int w, String label, Runnable action) {
+            addDrawableChild(ButtonWidget.builder(Text.literal(label), b -> { action.run(); clearAndInit(); })
+                .dimensions(x, y, w, 20).build());
+        }
+
+        @Override
+        public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
+            super.render(ctx, mouseX, mouseY, delta);
+            ctx.drawCenteredTextWithShadow(textRenderer, title, width / 2, 24, 0xFF000000 | COLORS[color]);
+        }
+
+        @Override
+        public boolean shouldPause() { return false; }
     }
 
     void line(DrawContext ctx, float x1, float y1, float x2, float y2, int color) {
